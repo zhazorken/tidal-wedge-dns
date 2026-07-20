@@ -1,0 +1,22 @@
+# simulation output
+*.nc
+*.jld2
+output/
+wedge_runs/
+
+# PBS job logs
+logs/
+*.o[0-9]*
+*.e[0-9]*
+wedge_dns.o*
+wedge_*.log
+
+# Julia — resolve fresh on the cluster (macOS/Linux Julia versions differ);
+# Project.toml + the Oceananigans 0.109 compat pin keep the API consistent.
+Manifest.toml
+LocalPreferences.toml
+/.julia/
+*.cov
+
+# OS
+.DS_Store

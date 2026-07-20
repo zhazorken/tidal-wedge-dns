@@ -1,0 +1,233 @@
+# =====================================================================
+#  wedge_dns.jl
+#  DNS of the tidally pumped grounding-zone WEDGE as a confined, melting
+#  planar channel (Poiseuille / squeezing flow).  Section 4 companion.
+#
+#  Derived from your meter-scale ice-ocean DNS (iceplume 2.jl): SAME
+#  Oceananigans API, SAME three-equation melt BC (get_T0/get_S0 verbatim),
+#  SAME molecular closure (Pr≈14, Sc≈2500), progress/checkpoint pattern.
+#
+#  ADAPTED to the confined wedge:
+#    - ice melt BC at the TOP (z→0), no-slip INSULATING BED at the bottom;
+#    - streamwise (x) and spanwise (y) PERIODIC;
+#    - driven by a mean or oscillatory (tidal) streamwise body force,
+#      instead of a vertical-face buoyant plume;
+#    - a near-bed restoring holds the thermal driving ΔT (the "warm-water
+#      reservoir" the tidal flush supplies) so Γ_T, Γ_S reach steady state.
+#
+#  Runs 2D on CPU (auto small grid, Ny=1) for a smoke test, and 3D on GPU
+#  for production.  Sweep parameters come from ENV (see README/run scripts).
+# =====================================================================
+
+using Oceananigans
+using Oceananigans.Units
+using Printf
+using CUDA: has_cuda_gpu, @allowscalar
+using Statistics: mean
+using NCDatasets            # NetCDF backend for NetCDFWriter
+
+#+++ Preamble
+rundir = @__DIR__
+getf(k,d) = parse(Float64, get(ENV, k, string(d)))
+geti(k,d) = parse(Int,     get(ENV, k, string(d)))
+getb(k,d) = parse(Bool,    get(ENV, k, string(d)))
+#---
+
+#+++ High level options
+const TIDAL = getb("WEDGE_TIDAL", false)     # steady Poiseuille vs oscillatory drive
+const RUNTAG = get(ENV, "WEDGE_TAG", "test2d")
+if has_cuda_gpu()
+    arch = GPU()
+else
+    arch = CPU()
+end
+#---
+
+#+++ Grid: confined wedge (ice at top, no-slip bed at bottom)
+params = (; Lx = getf("WEDGE_LX", 0.30),      # along-wedge (streamwise) [m]
+            Ly = getf("WEDGE_LY", 0.15),      # spanwise [m]
+            Lz = getf("WEDGE_D",  0.15),      # gap thickness = water-column thickness [m]
+            Nx = geti("WEDGE_NX", 384),
+            Ny = geti("WEDGE_NY", 192),
+            Nz = geti("WEDGE_NZ", 512),
+          )
+if arch == CPU()                              # laptop / login-node smoke test -> 2D
+    params = (; params..., Nx = 96, Ny = 1, Nz = 128)
+end
+const Lx = params.Lx
+const Lz = params.Lz
+Nz = params.Nz
+
+# Stretch faces toward the ICE (top), as in iceplume 2.jl (resolves the
+# ~0.4 mm salt sublayer at Sc=2500). z runs from -Lz (bed) to 0 (ice).
+refinement = 100
+stretching = 12
+h(k) = (k - 1) / params.Nz
+ζ₀(k) = 1 + (h(k) - 1) / refinement
+Σ(k)  = (1 - exp(-stretching * h(k))) / (1 - exp(-stretching))
+z_faces(k) = params.Lz * (ζ₀(k) * Σ(k) - 1)
+
+grid = RectilinearGrid(arch,
+                       size = (params.Nx, params.Ny, params.Nz),
+                       x = (0, params.Lx),
+                       y = (-params.Ly/2, +params.Ly/2),
+                       z = z_faces,
+                       topology = (Periodic, Periodic, Bounded))   # <- streamwise periodic
+@info "Grid" grid
+let zf = [z_faces(k) for k in 1:Nz+1]
+    @info @sprintf("Δz at ice ≈ %.1f μm ; Δz mid ≈ %.2f mm ; Δx = %.2f mm",
+                   1e6*(zf[end]-zf[end-1]), 1e3*(zf[Nz÷2+1]-zf[Nz÷2]), 1e3*params.Lx/params.Nx)
+end
+#---
+
+#+++ Sweep + physical parameters (ENV-overridable knobs set L⁺ — see run_matrix.md)
+const a_s = -5.73e-2        # freezing-point slope [°C/psu]  (T_b = a_s S_b)
+params = (; params...,
+          S0  = getf("WEDGE_S0", 34.4),                 # far-field salinity [psu]
+          ΔT0 = getf("WEDGE_DT", 1.0),                  # thermal driving [°C]
+          N²  = getf("WEDGE_N2", 0.0),                  # background strat. [s⁻²]
+          u★  = getf("WEDGE_USTAR", 4.0e-3),            # target friction velocity [m/s]
+          τtide = getf("WEDGE_TAU", 44700.0),           # tidal period [s]
+          σr  = getf("WEDGE_RESTORE", 1/300.0),         # near-bed T,S restoring rate [1/s]
+          )
+const T∞ = a_s*params.S0 + params.ΔT0                    # far-field temperature [°C]
+params = (; params...,
+          T∞ = T∞, S∞ = params.S0,
+          Gx = 2 * 1027.0 * params.u★^2 / params.Lz,     # mean streamwise pressure gradient
+          )
+#---
+
+#+++ Streamwise drive (Poiseuille) or tidal squeeze  +  near-bed reservoir restoring
+@inline drive_u(x, y, z, t, p) = TIDAL ? (p.Gx/1027.0)*sin(2π*t/p.τtide) : p.Gx/1027.0
+# mask ≈ 1 near the bed (z → -Lz), → 0 within a boundary layer of the ice (z → 0),
+# so the near-ice gradients used for Γ_T,Γ_S stay clean.
+@inline bed_mask(z) = clamp(-z/Lz, 0.0, 1.0)
+@inline restore_T(x, y, z, t, T, p) = -bed_mask(z) * p.σr * (T - p.T∞)
+@inline restore_S(x, y, z, t, S, p) = -bed_mask(z) * p.σr * (S - p.S∞)
+
+Fu = Forcing(drive_u, parameters = params)
+FT = Forcing(restore_T, field_dependencies = :T, parameters = params)
+FS = Forcing(restore_S, field_dependencies = :S, parameters = params)
+forcing = (u = Fu, T = FT, S = FS)
+#---
+
+# ===================================================================
+#+++ MELT BC — three-equation ice–ocean thermodynamics (verbatim, iceplume 2.jl)
+const L = 3.35e5
+const c_w = 3974
+const kappa_S = 7.2e-10
+const kappa_T = 1.3e-7
+# (no dz needed: the top-cell spacing cancels between the heat and salt balances)
+
+function get_T0(x, y, t, T, S)
+    bb = -T - L*kappa_S/(kappa_T*c_w)
+    cc = L*kappa_S*a_s*S / (kappa_T*c_w)
+    return (-bb - sqrt(bb^2 - 4*cc))/2
+end
+function get_S0(x, y, t, T, S)
+    T0 = get_T0(x, y, t, T, S)
+    return T0/a_s
+end
+
+T_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(get_T0, field_dependencies=(:T, :S)))
+S_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(get_S0, field_dependencies=(:T, :S)))
+# bottom (bed) defaults to no-flux -> insulating.  no-slip velocity walls:
+u_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(0), bottom = ValueBoundaryCondition(0))
+v_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(0), bottom = ValueBoundaryCondition(0))
+boundary_conditions = (u=u_bcs, v=v_bcs, T=T_bcs, S=S_bcs)
+# ===================================================================
+
+#+++ Construct model
+closure = ScalarDiffusivity(VerticallyImplicitTimeDiscretization(), ν=1.8e-6, κ=(T=1.3e-7, S=7.2e-10))
+
+# The wedge is ~horizontal (ice on top, gravity −z), so standard SeawaterBuoyancy.
+# For a SLOPED wedge, wrap with tilted gravity — verify the BuoyancyForce signature
+# for your Oceananigans version, which takes the formulation positionally:
+#   θ = getf("WEDGE_THETA", 0.0)
+#   buoyancy = BuoyancyForce(SeawaterBuoyancy(...); gravity_unit_vector=(-sind(θ),0,-cosd(θ)))
+buoyancy = SeawaterBuoyancy(equation_of_state=
+               LinearEquationOfState(thermal_expansion=3.87e-5, haline_contraction=7.86e-4))
+
+model = NonhydrostaticModel(grid;                       # <- grid is POSITIONAL in this Oceananigans
+                            advection = WENO(order=5),
+                            timestepper = :QuasiAdamsBashforth2,
+                            tracers = (:T, :S),
+                            buoyancy = buoyancy,
+                            closure = closure,
+                            forcing = forcing,
+                            boundary_conditions = boundary_conditions,
+                            )
+@info "Model" model
+#---
+
+#+++ Simulation (plain progress printer — no Oceanostics dependency)
+Δt₀ = 0.2 * minimum_zspacing(grid)^2 / 1.8e-6            # diffusive limit at the fine near-ice cells
+simulation = Simulation(model, Δt=Δt₀, stop_time = getf("WEDGE_STOP", 10.0)seconds)   # short default; run scripts set the production value
+
+wizard = TimeStepWizard(cfl=0.5, diffusive_cfl=0.5, max_change=1.05, min_change=0.2,
+                        max_Δt=0.05, min_Δt=1e-5)
+simulation.callbacks[:wizard] = Callback(wizard, IterationInterval(5))
+
+start_time = time_ns() * 1e-9
+function progress(sim)
+    umax = maximum(abs, sim.model.velocities.u)
+    @info @sprintf("iter %d  t = %.3f s  Δt = %.2e s  max|u| = %.3e m/s  wall = %.1f s",
+                   iteration(sim), time(sim), sim.Δt, umax, time_ns()*1e-9 - start_time)
+end
+simulation.callbacks[:progress] = Callback(progress, IterationInterval(20))
+@info "Simulation" simulation
+#---
+
+#+++ Initial conditions: uniform T∞, S0 (+ optional strat), Poiseuille seed + noise
+u, v, w = model.velocities
+T = model.tracers.T; S = model.tracers.S
+Sic(x, y, z) = params.S0 + (params.N² * 1027.0 / (9.81 * 7.86e-4)) * z   # z<0; fresher toward ice if N²>0
+Tic(x, y, z) = params.T∞
+uic(x, y, z) = 6 * params.u★ * (1 - (z/(Lz/2) + 1)^2) + 1e-3*randn()     # Poiseuille seed + noise to trip turbulence
+set!(model, u=uic, T=Tic, S=Sic)
+#---
+
+#+++ Outputs (interface slice + y-averaged profiles/fluxes for Γ_T, Γ_S, u*, L⁺)
+# WEDGE_OUTDIR sends outputs + checkpoints off the repo (e.g. /glade/work/$USER/wedge_runs).
+outdir = get(ENV, "WEDGE_OUTDIR", ".")
+mkpath(outdir)
+checkpointer_prefix = "checkpoint_wedge_$(RUNTAG)"
+overwrite_existing = !any(startswith("$(checkpointer_prefix)_iteration"),
+                          isdir(outdir) ? readdir(outdir) : String[])
+
+# interface (ice) slice: interface T,S -> melt rate and interface state
+simulation.output_writers[:interface] =
+    NetCDFWriter(model, (; T, S), filename=joinpath(outdir, "wedge_$(RUNTAG)_interface.nc"),
+                       schedule=TimeInterval(1.0), indices=(:, :, grid.Nz),
+                       overwrite_existing=overwrite_existing)
+
+# y-averaged profiles and turbulent fluxes for the transfer coefficients
+wT = Field((@at (Center, Center, Center) w*T))
+wS = Field((@at (Center, Center, Center) w*S))
+uw = Field((@at (Center, Center, Center) u*w))
+T_yavg = Average(T, dims=2); S_yavg = Average(S, dims=2); u_yavg = Average(u, dims=2)
+wT_yavg = Average(wT, dims=2); wS_yavg = Average(wS, dims=2); uw_yavg = Average(uw, dims=2)
+simulation.output_writers[:profiles] =
+    NetCDFWriter(model, (; T_yavg, S_yavg, u_yavg, wT_yavg, wS_yavg, uw_yavg),
+                       filename=joinpath(outdir, "wedge_$(RUNTAG)_profiles.nc"),
+                       schedule=AveragedTimeInterval(2seconds, window=2seconds),
+                       overwrite_existing=overwrite_existing)
+
+# energetics (Oceanostics) — OPTIONAL turbulence diagnostics. Re-enable once the
+# core run works, matching the Oceanostics API in your iceplume 2.jl:
+#   using Oceanostics
+#   ε = KineticEnergyDissipationRate(model); TKE = TurbulentKineticEnergy(model)
+#   simulation.output_writers[:energetics] =
+#       NetCDFWriter(model, (; ε_yavg=Average(ε, dims=2), TKE_yavg=Average(TKE, dims=2)),
+#                          filename="wedge_$(RUNTAG)_energetics.nc",
+#                          schedule=TimeInterval(2seconds), overwrite_existing=overwrite_existing)
+
+simulation.output_writers[:checkpointer] =
+    Checkpointer(model, schedule=TimeInterval(120seconds), dir=outdir,
+                 prefix=checkpointer_prefix, cleanup=true)
+#---
+
+#+++ Go (pickup=true resumes from a checkpoint if present)
+run!(simulation; pickup=true)
+@info "Done" RUNTAG
+#---
