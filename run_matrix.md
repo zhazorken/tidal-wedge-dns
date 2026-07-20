@@ -49,9 +49,10 @@ enough to show suppression, its regime dependence, and a magnitude for f:
 transition), and **W7** (L⁺ ~ 9.6×10⁴, well-mixed anchor, f → 1). Overlay these
 three points on the Rosevear (2022) curve in Fig. 6(b). Add W2/W3 later only if
 you want to pin the deeply-suppressed tail, or the full set for a quantitative
-fit. The box is trimmed to L_x = 0.15 m, L_y = 0.075 m, 192×96×512 (~9×10⁶
-cells) with the ~12 µm near-ice spacing preserved — roughly a quarter of the
-reference grid, a single-GPU job of order a few GPU-hours each.
+fit. The box is trimmed to L_x = 0.15 m, L_y = 0.075 m, 192×48×512 (~4.7×10⁶
+cells) with the ~3 µm near-ice spacing preserved. Spanwise is Δy⁺≈2–8 across
+the sweep (resolved for wall-bounded DNS), matching the ~1 mm horizontal
+spacing of the vertical-face DNS; this halves the cost versus Ny=96.
 
 **Physical headline for the paper:** at the wedge's low velocities and strong
 meltwater stratification, the boundary layer sits *mostly in the suppressed

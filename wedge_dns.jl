@@ -45,11 +45,11 @@ end
 #---
 
 #+++ Grid: confined wedge (ice at top, no-slip bed at bottom)
-params = (; Lx = getf("WEDGE_LX", 0.30),      # along-wedge (streamwise) [m]
-            Ly = getf("WEDGE_LY", 0.15),      # spanwise [m]
+params = (; Lx = getf("WEDGE_LX", 0.15),      # along-wedge (streamwise) [m] — minimal box
+            Ly = getf("WEDGE_LY", 0.075),     # spanwise [m]
             Lz = getf("WEDGE_D",  0.15),      # gap thickness = water-column thickness [m]
-            Nx = geti("WEDGE_NX", 384),
-            Ny = geti("WEDGE_NY", 192),
+            Nx = geti("WEDGE_NX", 192),
+            Ny = geti("WEDGE_NY", 48),        # Δy⁺≈2–8 across the sweep — resolved; halves cost vs 96
             Nz = geti("WEDGE_NZ", 512),
           )
 if arch == CPU()                              # laptop / login-node smoke test -> 2D
@@ -170,7 +170,9 @@ model = NonhydrostaticModel(grid;                       # <- grid is POSITIONAL 
 
 #+++ Simulation (plain progress printer — no Oceanostics dependency)
 Δt₀ = 0.2 * minimum_zspacing(grid)^2 / 1.8e-6            # diffusive limit at the fine near-ice cells
-simulation = Simulation(model, Δt=Δt₀, stop_time = getf("WEDGE_STOP", 10.0)seconds)   # short default; run scripts set the production value
+simulation = Simulation(model, Δt=Δt₀,
+                        stop_time = getf("WEDGE_STOP", 10.0)seconds,        # short default; run scripts set it
+                        wall_time_limit = getf("WEDGE_WALLLIMIT", Inf))     # secs of wall-clock; stop+checkpoint before PBS kills
 
 wizard = TimeStepWizard(cfl=0.5, diffusive_cfl=0.5, max_change=1.05, min_change=0.2,
                         max_Δt=0.05, min_Δt=1e-5)

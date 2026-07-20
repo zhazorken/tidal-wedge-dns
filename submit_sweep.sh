@@ -14,7 +14,7 @@ set -euo pipefail
 # cannot cheapen at Sc=2500); horizontal domain reduced to a minimal turbulent
 # box (~1 gap streamwise, 0.5 gap spanwise). Sanity-check two-point correlations
 # on the first run; enlarge Lx/Ly if structures fill the box.
-BOX="WEDGE_LX=0.15,WEDGE_LY=0.075,WEDGE_NX=192,WEDGE_NY=96,WEDGE_NZ=512,WEDGE_STOP=120,WEDGE_N2=0.0"
+BOX="WEDGE_LX=0.15,WEDGE_LY=0.075,WEDGE_NX=192,WEDGE_NY=48,WEDGE_NZ=512,WEDGE_STOP=120,WEDGE_N2=0.0"
 
 #        tag   USTAR      DT      (expected L+ ; regime)
 runs=(

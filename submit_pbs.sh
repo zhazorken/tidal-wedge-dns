@@ -38,8 +38,11 @@ export WEDGE_USTAR="${WEDGE_USTAR:-4.69e-3}"
 export WEDGE_DT="${WEDGE_DT:-1.0}"
 export WEDGE_N2="${WEDGE_N2:-0.0}"
 export WEDGE_LX="${WEDGE_LX:-0.15}"  WEDGE_LY="${WEDGE_LY:-0.075}"
-export WEDGE_NX="${WEDGE_NX:-192}"   WEDGE_NY="${WEDGE_NY:-96}"   WEDGE_NZ="${WEDGE_NZ:-512}"
+export WEDGE_NX="${WEDGE_NX:-192}"   WEDGE_NY="${WEDGE_NY:-48}"   WEDGE_NZ="${WEDGE_NZ:-512}"
 export WEDGE_STOP="${WEDGE_STOP:-120}"
+# Stop + checkpoint ~30 min before the 11:59 PBS walltime so the job exits cleanly and
+# `pickup=true` resumes on resubmit (rather than a mid-step PBS SIGKILL).
+export WEDGE_WALLLIMIT="${WEDGE_WALLLIMIT:-41400}"
 
 # Outputs + checkpoints go here (OFF the git repo). Override to scratch with
 #   qsub -v ...,WEDGE_OUTDIR=/glade/derecho/scratch/$USER/wedge_runs submit_pbs.sh
