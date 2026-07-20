@@ -21,6 +21,7 @@
 
 using Oceananigans
 using Oceananigans.Units
+using Oceananigans.Solvers: ConjugateGradientPoissonSolver
 using Printf
 using CUDA: has_cuda_gpu, @allowscalar
 using Statistics: mean
@@ -148,6 +149,12 @@ closure = ScalarDiffusivity(VerticallyImplicitTimeDiscretization(), Î½=1.8e-6, Î
 buoyancy = SeawaterBuoyancy(equation_of_state=
                LinearEquationOfState(thermal_expansion=3.87e-5, haline_contraction=7.86e-4))
 
+# Pressure solver: the conjugate-gradient Poisson solver (the "_cg" one your DNS uses). Our grid is
+# periodic-periodic + a STRETCHED bounded z; Oceananigans would otherwise default to the
+# FourierTridiagonal solver, which errors on GPU for that config. CG handles the stretched grid
+# robustly. (Your DNS gets CG automatically because its grid has two bounded dims.)
+pressure_solver = ConjugateGradientPoissonSolver(grid)
+
 model = NonhydrostaticModel(grid;                       # <- grid is POSITIONAL in this Oceananigans
                             advection = WENO(order=5),
                             timestepper = :QuasiAdamsBashforth2,
@@ -155,6 +162,7 @@ model = NonhydrostaticModel(grid;                       # <- grid is POSITIONAL 
                             buoyancy = buoyancy,
                             closure = closure,
                             forcing = forcing,
+                            pressure_solver = pressure_solver,
                             boundary_conditions = boundary_conditions,
                             )
 @info "Model" model
