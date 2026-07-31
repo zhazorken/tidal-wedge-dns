@@ -123,7 +123,12 @@ const kappa_T = 1.3e-7
 function get_T0(x, y, t, T, S)
     bb = -T - L*kappa_S/(kappa_T*c_w)
     cc = L*kappa_S*a_s*S / (kappa_T*c_w)
-    return (-bb - sqrt(bb^2 - 4*cc))/2
+    # GUARD the discriminant: WENO overshoots can transiently push a near-interface
+    # cell's (T,S) unphysical, driving bb²-4cc < 0 -> sqrt throws a DomainError inside
+    # the GPU kernel (the crash we were mis-attributing to the pressure solver). Clamp to
+    # 0 (the degenerate/freezing vertex); only ever active on unphysical overshoot cells.
+    disc = bb^2 - 4*cc
+    return (-bb - sqrt(max(disc, zero(disc))))/2
 end
 function get_S0(x, y, t, T, S)
     T0 = get_T0(x, y, t, T, S)
@@ -149,22 +154,28 @@ closure = ScalarDiffusivity(VerticallyImplicitTimeDiscretization(), ν=1.8e-6, �
 buoyancy = SeawaterBuoyancy(equation_of_state=
                LinearEquationOfState(thermal_expansion=3.87e-5, haline_contraction=7.86e-4))
 
-# Pressure solver: the conjugate-gradient Poisson solver (the "_cg" one your DNS uses). Our grid is
-# periodic-periodic + a STRETCHED bounded z; Oceananigans would otherwise default to the
-# FourierTridiagonal solver, which errors on GPU for that config. CG handles the stretched grid
-# robustly. (Your DNS gets CG automatically because its grid has two bounded dims.)
-pressure_solver = ConjugateGradientPoissonSolver(grid)
+# Pressure solver — WEDGE_SOLVER = "fourier" (default) | "cg".
+# Our grid is (Periodic, Periodic, Bounded) with a STRETCHED z. The FFT-based / Fourier-tridiagonal
+# (FACR) solver is the EXACT, standard, and far cheaper (compile + per-step) choice for exactly this
+# geometry — Oceananigans auto-selects it when no pressure_solver is passed. CG is only needed for an
+# immersed boundary or >1 stretched direction (your plume). The earlier DomainError was NOT this
+# solver — it was the unguarded sqrt in the melt BC above (now clamped), so we can use the fast solver.
+const SOLVER = lowercase(get(ENV, "WEDGE_SOLVER", "fourier"))
+@info "Pressure solver" SOLVER
 
-model = NonhydrostaticModel(grid;                       # <- grid is POSITIONAL in this Oceananigans
-                            advection = WENO(order=5),
-                            timestepper = :QuasiAdamsBashforth2,
-                            tracers = (:T, :S),
-                            buoyancy = buoyancy,
-                            closure = closure,
-                            forcing = forcing,
-                            pressure_solver = pressure_solver,
-                            boundary_conditions = boundary_conditions,
-                            )
+_model_kwargs = (; advection = WENO(order=5),           # <- grid is POSITIONAL in this Oceananigans
+                   timestepper = :QuasiAdamsBashforth2,
+                   tracers = (:T, :S),
+                   buoyancy = buoyancy,
+                   closure = closure,
+                   forcing = forcing,
+                   boundary_conditions = boundary_conditions)
+
+model = if SOLVER == "cg"
+    NonhydrostaticModel(grid; pressure_solver = ConjugateGradientPoissonSolver(grid), _model_kwargs...)
+else                                                    # "fourier"/"fft": let Oceananigans build the
+    NonhydrostaticModel(grid; _model_kwargs...)         # FACR/Fourier-tridiagonal solver for stretched z
+end
 @info "Model" model
 #---
 
