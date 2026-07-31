@@ -172,8 +172,13 @@ buoyancy = SeawaterBuoyancy(equation_of_state=
 const SOLVER = lowercase(get(ENV, "WEDGE_SOLVER", "fourier"))
 @info "Pressure solver" SOLVER
 
+# Timestepper: WEDGE_TIMESTEPPER = QuasiAdamsBashforth2 (default) | RungeKutta3.
+# RK3 has a much larger stability region than AB2, so it typically tolerates a several-times-larger
+# Δt before the grid-scale blow-up seen here — worth a try to lift the ~6.5e-6 stability ceiling.
+const TIMESTEPPER = Symbol(get(ENV, "WEDGE_TIMESTEPPER", "QuasiAdamsBashforth2"))
+@info "Timestepper" TIMESTEPPER
 _model_kwargs = (; advection = WENO(order=5),           # <- grid is POSITIONAL in this Oceananigans
-                   timestepper = :QuasiAdamsBashforth2,
+                   timestepper = TIMESTEPPER,
                    tracers = (:T, :S),
                    buoyancy = buoyancy,
                    closure = closure,
@@ -201,8 +206,10 @@ maxdt   = getf("WEDGE_MAXDT",  1e-3)
 mindt   = getf("WEDGE_MINDT",  1e-9)
 fixeddt = getf("WEDGE_FIXEDDT", 0.0)     # >0 -> constant Δt, NO wizard (stability debug knob)
 
+stopiter = haskey(ENV,"WEDGE_STOPITER") ? geti("WEDGE_STOPITER",0) : typemax(Int)  # bound short stability tests
 simulation = Simulation(model, Δt = (fixeddt > 0 ? fixeddt : Δt₀),
                         stop_time = getf("WEDGE_STOP", 10.0)seconds,        # short default; run scripts set it
+                        stop_iteration = stopiter,                          # WEDGE_STOPITER=N -> stop after N steps
                         wall_time_limit = getf("WEDGE_WALLLIMIT", Inf))     # secs of wall-clock; stop+checkpoint before PBS kills
 
 if fixeddt <= 0
@@ -225,7 +232,7 @@ u, v, w = model.velocities
 T = model.tracers.T; S = model.tracers.S
 Sic(x, y, z) = params.S0 + (params.N² * 1027.0 / (9.81 * 7.86e-4)) * z   # z<0; fresher toward ice if N²>0
 Tic(x, y, z) = params.T∞
-uic(x, y, z) = 6 * params.u★ * (1 - (z/(Lz/2) + 1)^2) + 1e-3*randn()     # Poiseuille seed + noise to trip turbulence
+uic(x, y, z) = 6 * params.u★ * (1 - (z/(Lz/2) + 1)^2) + getf("WEDGE_NOISE",1e-3)*randn()  # Poiseuille seed + noise (WEDGE_NOISE=0 -> none, like the LES ref)
 set!(model, u=uic, T=Tic, S=Sic)
 #---
 
