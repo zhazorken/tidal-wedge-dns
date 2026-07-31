@@ -180,14 +180,26 @@ end
 #---
 
 #+++ Simulation (plain progress printer — no Oceanostics dependency)
-Δt₀ = 0.2 * minimum_zspacing(grid)^2 / 1.8e-6            # diffusive limit at the fine near-ice cells
-simulation = Simulation(model, Δt=Δt₀,
+# Timestep control. Vertical diffusion is IMPLICIT (VerticallyImplicitTimeDiscretization), so the
+# wizard is driven by the ADVECTIVE CFL only. Enabling diffusive_cfl fought the implicit treatment
+# and pinned Δt to the ~1 µs explicit-diffusion limit of the 3 µm near-ice cells. And the old
+# min_Δt=1e-5 sat ABOVE the ~1e-6 safe start, so the wizard clamped Δt UP 10× on step 1 -> NaN.
+# Now: start at the diffusive estimate, floor far below it, ramp up under the advective limit,
+# cap max_Δt so an early (near-zero-velocity) step can't jump to a value that blows up once w grows.
+Δt₀     = getf("WEDGE_DT0",    0.2 * minimum_zspacing(grid)^2 / 1.8e-6)
+cfl     = getf("WEDGE_CFL",    0.3)
+maxdt   = getf("WEDGE_MAXDT",  1e-3)
+mindt   = getf("WEDGE_MINDT",  1e-9)
+fixeddt = getf("WEDGE_FIXEDDT", 0.0)     # >0 -> constant Δt, NO wizard (stability debug knob)
+
+simulation = Simulation(model, Δt = (fixeddt > 0 ? fixeddt : Δt₀),
                         stop_time = getf("WEDGE_STOP", 10.0)seconds,        # short default; run scripts set it
                         wall_time_limit = getf("WEDGE_WALLLIMIT", Inf))     # secs of wall-clock; stop+checkpoint before PBS kills
 
-wizard = TimeStepWizard(cfl=0.5, diffusive_cfl=0.5, max_change=1.05, min_change=0.2,
-                        max_Δt=0.05, min_Δt=1e-5)
-simulation.callbacks[:wizard] = Callback(wizard, IterationInterval(5))
+if fixeddt <= 0
+    wizard = TimeStepWizard(cfl=cfl, max_change=1.05, min_change=0.2, max_Δt=maxdt, min_Δt=mindt)
+    simulation.callbacks[:wizard] = Callback(wizard, IterationInterval(5))
+end
 
 start_time = time_ns() * 1e-9
 function progress(sim)
