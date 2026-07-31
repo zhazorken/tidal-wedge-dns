@@ -232,8 +232,18 @@ u, v, w = model.velocities
 T = model.tracers.T; S = model.tracers.S
 Sic(x, y, z) = params.S0 + (params.N² * 1027.0 / (9.81 * 7.86e-4)) * z   # z<0; fresher toward ice if N²>0
 Tic(x, y, z) = params.T∞
-uic(x, y, z) = 6 * params.u★ * (1 - (z/(Lz/2) + 1)^2) + getf("WEDGE_NOISE",1e-3)*randn()  # Poiseuille seed + noise (WEDGE_NOISE=0 -> none, like the LES ref)
-set!(model, u=uic, T=Tic, S=Sic)
+# Trip to turbulence: broadband perturbation on ALL velocity components, scaled to the peak
+# Poiseuille speed. WEDGE_NOISE is now the FRACTIONAL amplitude (0.1 = 10% of peak). A weak
+# u-only seed (the old 1e-3 m/s) decays and never excites the subcritical transition.
+# Seed the velocity near the TURBULENT centerline (U_c ≈ 18 u* for Re_τ~400), not 6u*: the driven
+# spin-up from a low seed to the real ~17 cm/s takes minutes, and a low seed sits subcritical and
+# relaminarizes. WEDGE_USEED sets the seed as a multiple of u* (18 ≈ turbulent centerline).
+Upeak = getf("WEDGE_USEED", 18.0) * params.u★
+amp   = getf("WEDGE_NOISE", 0.10) * Upeak
+uic(x, y, z) = Upeak * (1 - (z/(Lz/2) + 1)^2) + amp*randn()
+vic(x, y, z) = amp*randn()
+wic(x, y, z) = amp*randn()
+set!(model, u=uic, v=vic, w=wic, T=Tic, S=Sic)
 #---
 
 #+++ Outputs (interface slice + y-averaged profiles/fluxes for Γ_T, Γ_S, u*, L⁺)
@@ -272,7 +282,7 @@ simulation.output_writers[:profiles] =
 #                          schedule=TimeInterval(2seconds), overwrite_existing=overwrite_existing)
 
 simulation.output_writers[:checkpointer] =
-    Checkpointer(model, schedule=TimeInterval(120seconds), dir=outdir,
+    Checkpointer(model, schedule=TimeInterval(getf("WEDGE_CHECKPT",120.0)seconds), dir=outdir,
                  prefix=checkpointer_prefix, cleanup=true)
 #---
 
