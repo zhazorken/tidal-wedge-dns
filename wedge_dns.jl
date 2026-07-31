@@ -22,6 +22,7 @@
 using Oceananigans
 using Oceananigans.Units
 using Oceananigans.Solvers: ConjugateGradientPoissonSolver
+using Oceananigans.Fields: interior
 using Printf
 using CUDA: has_cuda_gpu, @allowscalar
 using Statistics: mean
@@ -106,10 +107,18 @@ params = (; params...,
 @inline restore_T(x, y, z, t, T, p) = -bed_mask(z) * p.σr * (T - p.T∞)
 @inline restore_S(x, y, z, t, S, p) = -bed_mask(z) * p.σr * (S - p.S∞)
 
+# WEDGE_UBULK>0 -> hold the volume-mean streamwise velocity at UBULK (constant mass flux): a
+# dynamically-adjusted UNIFORM body force — an emulated full-domain pressure gradient — imposed by a
+# callback each step, with emergent no-slip shear layers at ice and bed. Gives a controlled STEADY
+# flow at a chosen Reynolds number instead of the freely-accelerating fixed-pressure-gradient drive.
+# WEDGE_UBULK=0 (default) -> the fixed pressure-gradient body force (Gx = 2 ρ u*^2 / Lz), as before.
+const UBULK  = getf("WEDGE_UBULK", 0.0)
+const FIXEDU = UBULK > 0
+
 Fu = Forcing(drive_u, parameters = params)
 FT = Forcing(restore_T, field_dependencies = :T, parameters = params)
 FS = Forcing(restore_S, field_dependencies = :S, parameters = params)
-forcing = (u = Fu, T = FT, S = FS)
+forcing = FIXEDU ? (T = FT, S = FS) : (u = Fu, T = FT, S = FS)
 #---
 
 # ===================================================================
@@ -217,6 +226,25 @@ if fixeddt <= 0
     simulation.callbacks[:wizard] = Callback(wizard, IterationInterval(5))
 end
 
+# Constant-mass-flux controller: hold the volume-mean ⟨u⟩ at UBULK by a uniform shift each step,
+# i.e. the impulse of a dynamically-adjusted, spatially-uniform pressure gradient. The uniform shift
+# has zero gradient (leaves tendencies unchanged); the no-slip walls keep the emergent shear layers.
+if FIXEDU
+    ubar_op = Field(Average(model.velocities.u, dims=(1,2,3)))   # volume-weighted mean streamwise velocity
+    Gx_eff  = Ref(0.0)                             # emulated mean pressure gradient (diagnostic)
+    function fix_massflux!(sim)
+        compute!(ubar_op)
+        Δu = UBULK - @allowscalar(ubar_op[1, 1, 1])
+        interior(sim.model.velocities.u) .+= Δu
+        Gx_eff[] = Δu / sim.Δt
+        return nothing
+    end
+    simulation.callbacks[:massflux] = Callback(fix_massflux!, IterationInterval(1))
+    @info "Drive: constant mass flux — holding ⟨u⟩ (m/s)" UBULK
+else
+    @info "Drive: fixed pressure gradient — Gx (Pa/m)" params.Gx
+end
+
 start_time = time_ns() * 1e-9
 function progress(sim)
     umax = maximum(abs, sim.model.velocities.u)
@@ -238,7 +266,9 @@ Tic(x, y, z) = params.T∞
 # Seed the velocity near the TURBULENT centerline (U_c ≈ 18 u* for Re_τ~400), not 6u*: the driven
 # spin-up from a low seed to the real ~17 cm/s takes minutes, and a low seed sits subcritical and
 # relaminarizes. WEDGE_USEED sets the seed as a multiple of u* (18 ≈ turbulent centerline).
-Upeak = getf("WEDGE_USEED", 18.0) * params.u★
+# FIXEDU: seed the parabola so its volume mean ≈ UBULK (U_c = 1.5·UBULK) — no initial jolt for the
+# mass-flux controller. PG mode: seed near the turbulent centerline (USEED·u*).
+Upeak = FIXEDU ? 1.5*UBULK : getf("WEDGE_USEED", 18.0) * params.u★
 amp   = getf("WEDGE_NOISE", 0.10) * Upeak
 uic(x, y, z) = Upeak * (1 - (z/(Lz/2) + 1)^2) + amp*randn()
 vic(x, y, z) = amp*randn()
