@@ -135,8 +135,17 @@ function get_S0(x, y, t, T, S)
     return T0/a_s
 end
 
-T_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(get_T0, field_dependencies=(:T, :S)))
-S_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(get_S0, field_dependencies=(:T, :S)))
+# WEDGE_MELT=true -> the three-equation melt Value BC at the ice (production).
+# WEDGE_MELT=false -> insulating (no-flux) top: removes the sharp interface so we can test whether
+#                     the base numerics (pressure solve + advection) are stable on their own.
+const MELT = getb("WEDGE_MELT", true)
+if MELT
+    T_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(get_T0, field_dependencies=(:T, :S)))
+    S_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(get_S0, field_dependencies=(:T, :S)))
+else
+    T_bcs = FieldBoundaryConditions()   # default: no-flux top+bottom
+    S_bcs = FieldBoundaryConditions()
+end
 # bottom (bed) defaults to no-flux -> insulating.  no-slip velocity walls:
 u_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(0), bottom = ValueBoundaryCondition(0))
 v_bcs = FieldBoundaryConditions(top = ValueBoundaryCondition(0), bottom = ValueBoundaryCondition(0))
