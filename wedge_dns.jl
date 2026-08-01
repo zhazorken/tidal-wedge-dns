@@ -302,6 +302,23 @@ simulation.output_writers[:profiles] =
                        schedule=AveragedTimeInterval(2seconds, window=2seconds),
                        overwrite_existing=overwrite_existing)
 
+# WEDGE_SLICES=true -> full-field 2D slices for turbulence-structure / vorticity movies:
+#   x–z slice at mid-span, y–z slice at mid-stream, plus spanwise vorticity ω_y = ∂u/∂z − ∂w/∂x.
+# This is the instantaneous 3D structure (NOT y-averaged) — what shows streamwise breakdown to turbulence.
+if getb("WEDGE_SLICES", false)
+    ωy = Field(∂z(u) - ∂x(w))
+    jmid = max(1, grid.Ny ÷ 2); imid = max(1, grid.Nx ÷ 2)
+    slicedt = getf("WEDGE_SLICEDT", 0.5)
+    simulation.output_writers[:xz] =
+        NetCDFWriter(model, (; u, w, S, ωy), filename=joinpath(outdir, "wedge_$(RUNTAG)_xz.nc"),
+                     schedule=TimeInterval(slicedt), indices=(:, jmid, :),
+                     overwrite_existing=overwrite_existing)
+    simulation.output_writers[:yz] =
+        NetCDFWriter(model, (; u, w, S), filename=joinpath(outdir, "wedge_$(RUNTAG)_yz.nc"),
+                     schedule=TimeInterval(slicedt), indices=(imid, :, :),
+                     overwrite_existing=overwrite_existing)
+end
+
 # energetics (Oceanostics) — OPTIONAL turbulence diagnostics. Re-enable once the
 # core run works, matching the Oceanostics API in your iceplume 2.jl:
 #   using Oceanostics
