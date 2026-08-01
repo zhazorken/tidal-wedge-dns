@@ -118,7 +118,23 @@ const FIXEDU = UBULK > 0
 Fu = Forcing(drive_u, parameters = params)
 FT = Forcing(restore_T, field_dependencies = :T, parameters = params)
 FS = Forcing(restore_S, field_dependencies = :S, parameters = params)
+
+# ROUGHNESS: a FIXED near-ice corrugation (scallop-like) the flow trips over → sheds vortices and
+# forces transition, mimicking the rough/channelized real ice base. WEDGE_ROUGH = amplitude as a
+# fraction of the drive speed (0 = smooth ice); WEDGE_ROUGHL = corrugation wavelength [m]. Applied to
+# w, localized within ~3 mm of the ice (exp(z/δr), z≤0).
+const ROUGH  = getf("WEDGE_ROUGH", 0.0)
+const ROUGHL = getf("WEDGE_ROUGHL", 0.02)
+Uref   = FIXEDU ? UBULK : 6*params.u★
+rparams = (; Arough = ROUGH*Uref, kr = 2π/ROUGHL, δr = 0.003)
+@inline rough_w(x, y, z, t, p) = p.Arough * exp(z/p.δr) * sin(p.kr*x) * cos(p.kr*y)
+Fw_rough = Forcing(rough_w, parameters = rparams)
+
 forcing = FIXEDU ? (T = FT, S = FS) : (u = Fu, T = FT, S = FS)
+if ROUGH > 0
+    forcing = (; forcing..., w = Fw_rough)
+    @info "ROUGHNESS ON — near-ice corrugation" ROUGH ROUGHL
+end
 #---
 
 # ===================================================================
@@ -306,15 +322,19 @@ simulation.output_writers[:profiles] =
 #   x–z slice at mid-span, y–z slice at mid-stream, plus spanwise vorticity ω_y = ∂u/∂z − ∂w/∂x.
 # This is the instantaneous 3D structure (NOT y-averaged) — what shows streamwise breakdown to turbulence.
 if getb("WEDGE_SLICES", false)
-    ωy = Field(∂z(u) - ∂x(w))
+    # Interpolate everything to cell CENTERS so the sliced NetCDF fields share one grid location.
+    uc = Field(@at (Center, Center, Center) u)
+    wc = Field(@at (Center, Center, Center) w)
+    ωy = Field(@at (Center, Center, Center) (∂z(u) - ∂x(w)))   # spanwise vorticity ω_y
     jmid = max(1, grid.Ny ÷ 2); imid = max(1, grid.Nx ÷ 2)
     slicedt = getf("WEDGE_SLICEDT", 0.5)
+    @info "SLICES ON — writing x–z & y–z slices + ω_y" slicedt jmid imid
     simulation.output_writers[:xz] =
-        NetCDFWriter(model, (; u, w, S, ωy), filename=joinpath(outdir, "wedge_$(RUNTAG)_xz.nc"),
+        NetCDFWriter(model, (; u=uc, w=wc, S, ωy), filename=joinpath(outdir, "wedge_$(RUNTAG)_xz.nc"),
                      schedule=TimeInterval(slicedt), indices=(:, jmid, :),
                      overwrite_existing=overwrite_existing)
     simulation.output_writers[:yz] =
-        NetCDFWriter(model, (; u, w, S), filename=joinpath(outdir, "wedge_$(RUNTAG)_yz.nc"),
+        NetCDFWriter(model, (; u=uc, w=wc, S), filename=joinpath(outdir, "wedge_$(RUNTAG)_yz.nc"),
                      schedule=TimeInterval(slicedt), indices=(imid, :, :),
                      overwrite_existing=overwrite_existing)
 end
