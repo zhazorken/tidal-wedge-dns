@@ -77,7 +77,7 @@ def main():
     zc_i = float(di[zname(di)].values.reshape(-1)[-1])         # ice-cell height (<0)
     dz_i = abs(zc_i)                                           # dist. to interface (z=0)
     T0t = get_T0(Tc, Sc)                                       # interface T(t)
-    FT_t = κT * (T0t - Tc) / dz_i                              # kinematic heat flux
+    FT_t = κT * (Tc - T0t) / dz_i                              # ocean->ice heat flux (>0 = melting)
     mdot_t = ρw * cw * FT_t / (ρi * Lf) * SECS_PER_YR          # melt rate [m/yr]
 
     # ---------- profiles: time-average the last N windows ----------
@@ -99,8 +99,8 @@ def main():
     T_top, S_top, u_top = Tz[-1], Sz[-1], uz[-1]
     dz_top = abs(zc[-1])                       # ice cell -> interface (z=0)
     T0 = get_T0(T_top, S_top); S0 = T0 / a_s   # interface state
-    FT = κT * (T0 - T_top) / dz_top            # kinematic heat flux  [K m/s]
-    FS = κS * (S0 - S_top) / dz_top            # kinematic salt flux  [psu m/s]
+    FT = κT * (T_top - T0) / dz_top            # ocean->ice heat flux [K m/s], >0 = melting
+    FS = κS * (S_top - S0) / dz_top            # ocean->ice salt flux [psu m/s], >0 = melting
     dudz = abs(u_top) / dz_top                 # no-slip ice wall
     ustar = np.sqrt(ν * dudz)
     B0 = g * (α * FT - β * FS)                 # interfacial buoyancy flux [m^2/s^3]

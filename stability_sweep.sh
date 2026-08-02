@@ -55,7 +55,7 @@ for cfg in "${configs[@]}"; do
       WEDGE_STOP=9999 WEDGE_OUTDIR="$OUT" \
       "$JULIA" --project wedge_dns.jl > "$log" 2>&1
 
-  if grep -qi 'nan' "$log"; then
+  if grep -qE 'max\|u\| = NaN|NaN found in field' "$log"; then   # real NaN in iteration lines, NOT the banner's "NaN days"
     verdict[$name]="UNSTABLE(NaN)"; peaku[$name]="NaN"
   else
     peak=$(grep -oE 'max\|u\| = [0-9.eE+-]+' "$log" | awk '{print $3}' | sort -g | tail -1)
