@@ -202,7 +202,15 @@ const SOLVER = lowercase(get(ENV, "WEDGE_SOLVER", "fourier"))
 # Δt before the grid-scale blow-up seen here — worth a try to lift the ~6.5e-6 stability ceiling.
 const TIMESTEPPER = Symbol(get(ENV, "WEDGE_TIMESTEPPER", "QuasiAdamsBashforth2"))
 @info "Timestepper" TIMESTEPPER
-_model_kwargs = (; advection = WENO(order=5),           # <- grid is POSITIONAL in this Oceananigans
+# Advection: WEDGE_ADVECTION = weno (default; upwind — carries numerical dissipation ≈ molecular ν
+# here, i.e. implicit LES, which halves the effective Re and can relaminarize a marginal flow) |
+# centered4 | centered2 (non-dissipative — proper DNS: only molecular viscosity dissipates). Our grid
+# (Δx⁺≈1.7, Δy⁺≈3.3) is fine enough to run centered stably.
+const ADV = lowercase(get(ENV, "WEDGE_ADVECTION", "weno"))
+advection_scheme = ADV in ("centered4","centered") ? Centered(order=4) :
+                   ADV == "centered2"              ? Centered(order=2) : WENO(order=5)
+@info "Advection scheme" ADV
+_model_kwargs = (; advection = advection_scheme,       # <- grid is POSITIONAL in this Oceananigans
                    timestepper = TIMESTEPPER,
                    tracers = (:T, :S),
                    buoyancy = buoyancy,
