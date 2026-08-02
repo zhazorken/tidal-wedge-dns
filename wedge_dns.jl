@@ -69,8 +69,15 @@ h(k) = (k - 1) / params.Nz
 Σ(k)  = (1 - exp(-stretching * h(k))) / (1 - exp(-stretching))
 z_faces(k) = params.Lz * (ζ₀(k) * Σ(k) - 1)
 
+# Advection is selected HERE (not at model build) so the grid halo can be sized for it:
+# WENO(order=n) needs halo (n+1)/2; Centered needs <=2; default 3. WEDGE_WENO_ORDER = 5|7|9.
+const ADV = lowercase(get(ENV, "WEDGE_ADVECTION", "weno"))
+const WENO_ORDER = geti("WEDGE_WENO_ORDER", 5)
+hreq = startswith(ADV, "centered") ? 3 : max(3, div(WENO_ORDER + 1, 2))
+
 grid = RectilinearGrid(arch,
                        size = (params.Nx, params.Ny, params.Nz),
+                       halo = (hreq, hreq, hreq),                  # <- wide enough for WENO_ORDER
                        x = (0, params.Lx),
                        y = (-params.Ly/2, +params.Ly/2),
                        z = z_faces,
@@ -202,14 +209,13 @@ const SOLVER = lowercase(get(ENV, "WEDGE_SOLVER", "fourier"))
 # Δt before the grid-scale blow-up seen here — worth a try to lift the ~6.5e-6 stability ceiling.
 const TIMESTEPPER = Symbol(get(ENV, "WEDGE_TIMESTEPPER", "QuasiAdamsBashforth2"))
 @info "Timestepper" TIMESTEPPER
-# Advection: WEDGE_ADVECTION = weno (default; upwind — carries numerical dissipation ≈ molecular ν
-# here, i.e. implicit LES, which halves the effective Re and can relaminarize a marginal flow) |
-# centered4 | centered2 (non-dissipative — proper DNS: only molecular viscosity dissipates). Our grid
-# (Δx⁺≈1.7, Δy⁺≈3.3) is fine enough to run centered stably.
-const ADV = lowercase(get(ENV, "WEDGE_ADVECTION", "weno"))
+# Advection: WEDGE_ADVECTION = weno (default; upwind, some numerical dissipation, implicit LES) |
+# centered4 | centered2. Centered is non-dissipative in principle but blows up on this anisotropic
+# grid (dx=0.78mm vs dz=12um at ice; the 2dx mode is undamped) -- see UB20D. Prefer higher-order
+# WENO: WEDGE_WENO_ORDER = 5 (default) | 7 | 9. ADV/WENO_ORDER/hreq are defined up at the grid.
 advection_scheme = ADV in ("centered4","centered") ? Centered(order=4) :
-                   ADV == "centered2"              ? Centered(order=2) : WENO(order=5)
-@info "Advection scheme" ADV
+                   ADV == "centered2"              ? Centered(order=2) : WENO(order=WENO_ORDER)
+@info "Advection scheme" ADV WENO_ORDER hreq
 _model_kwargs = (; advection = advection_scheme,       # <- grid is POSITIONAL in this Oceananigans
                    timestepper = TIMESTEPPER,
                    tracers = (:T, :S),
